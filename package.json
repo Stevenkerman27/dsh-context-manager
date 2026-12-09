@@ -1,0 +1,9 @@
+{
+  "name": "dsh-context-editor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local GUI for inspecting and editing DeepSeek Harness session context",
+  "scripts": {
+    "start": "node server.js"
+  }
+}

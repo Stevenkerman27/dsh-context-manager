@@ -1,0 +1,13 @@
+node_modules/
+*.log
+
+# Local agent instructions, kept out of the published repository.
+AGENTS.md
+
+# Local state: the editor never stores these inside the project, but keep them out
+# in case a DSH_ROOT override points here.
+context-editor.json
+context-editor.json.*.tmp
+context-editor-trash/
+context-editor-backups/
+*.bak-*

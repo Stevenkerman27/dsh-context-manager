@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DSH Context Editor</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <div class="eyebrow">DEEPSEEK HARNESS</div>
+      <h1>Context Editor</h1>
+    </div>
+    <div class="top-actions">
+      <span id="root-label" class="path-label"></span>
+      <button id="reload" class="button secondary" type="button">Reload</button>
+      <button id="save" class="button primary" type="button" disabled>Save changes</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <div>
+          <h2>Sessions</h2>
+          <span id="session-count" class="muted"></span>
+        </div>
+        <button id="refresh-sessions" class="icon-button" title="Refresh sessions" type="button">↻</button>
+      </div>
+      <label class="search-wrap">
+        <span>Search</span>
+        <input id="session-search" type="search" placeholder="project, id, title">
+      </label>
+      <label class="filter-wrap">
+        <span>Archive status</span>
+        <select id="archive-filter">
+          <option value="all">All sessions</option>
+          <option value="active">Active only (DSH view)</option>
+          <option value="archived">Archived only</option>
+          <option value="override">Editor overrides</option>
+          <option value="mismatch">Heuristic disagrees</option>
+        </select>
+      </label>
+      <div id="registry-status" class="registry-status"></div>
+      <button id="cleanup-archived" class="button danger cleanup" type="button" hidden></button>
+      <div id="session-list" class="session-list" aria-live="polite"></div>
+    </aside>
+
+    <section class="content" aria-live="polite">
+      <div id="empty-state" class="empty-state">
+        <div class="empty-mark">DSH</div>
+        <h2>Select a session</h2>
+        <p>Choose a local Harness session to inspect and edit its context.</p>
+      </div>
+
+      <div id="editor" class="editor hidden">
+        <div class="session-heading">
+          <div>
+            <div class="eyebrow">SESSION</div>
+            <h2 id="session-title">Untitled session</h2>
+            <div id="session-meta" class="meta-line"></div>
+          </div>
+          <div class="session-actions">
+            <button id="archive" class="button secondary" type="button">Archive</button>
+            <button id="reset-archive" class="button ghost" type="button" hidden>Sync to DSH</button>
+            <button id="copy" class="button secondary" type="button">Copy</button>
+            <button id="delete" class="button danger" type="button">Delete</button>
+            <div id="dirty-state" class="status clean">Saved</div>
+          </div>
+        </div>
+
+        <div class="notice">
+          Changes are held in memory until you save. Saving creates a timestamped <code>.bak-...</code> file beside the original session.
+        </div>
+
+        <section class="panel context-panel">
+          <div class="panel-head">
+            <div>
+              <h3>Context messages</h3>
+              <p>Edit text-bearing user, assistant, and plugin messages without touching their event envelopes.</p>
+            </div>
+            <div class="panel-head-actions">
+              <span id="message-count" class="badge"></span>
+              <label class="check-label"><input id="expand-parts" type="checkbox"> Show reasoning &amp; tool calls</label>
+            </div>
+          </div>
+          <div id="message-list" class="message-list"></div>
+        </section>
+
+        <section class="panel raw-panel">
+          <div class="panel-head">
+            <div>
+              <h3>Raw events</h3>
+              <p>Use JSON editing for request headers, system prompt fields, tool calls, or any other event.</p>
+            </div>
+            <label class="check-label"><input id="show-all" type="checkbox"> Show all events</label>
+          </div>
+          <div class="raw-layout">
+            <div id="event-list" class="event-list"></div>
+            <div class="json-editor">
+              <div class="json-toolbar"><span id="selected-event-label">No event selected</span><button id="apply-json" class="button secondary small" type="button" disabled>Apply JSON</button></div>
+              <textarea id="event-json" spellcheck="false" placeholder="Select an event"></textarea>
+              <div id="json-error" class="field-error"></div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </section>
+  </main>
+  <div id="toast" class="toast" role="status"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
