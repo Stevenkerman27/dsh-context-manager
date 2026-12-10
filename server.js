@@ -11,7 +11,6 @@ const PORT = Number(process.env.DSH_CONTEXT_EDITOR_PORT || 37891);
 const DSH_ROOT = process.env.DSH_ROOT || path.join(os.homedir(), ".dsh");
 const SESSIONS_ROOT = process.env.DSH_SESSIONS_ROOT || path.join(DSH_ROOT, "sessions");
 const EDITOR_META_PATH = process.env.DSH_CONTEXT_EDITOR_META || path.join(DSH_ROOT, "context-editor.json");
-const TRASH_ROOT = process.env.DSH_CONTEXT_EDITOR_TRASH || path.join(DSH_ROOT, "context-editor-trash");
 const PROJECTION_PATH = path.join(DSH_ROOT, "storages", "session_projcache.json");
 const WORKSPACE_REGISTRY_PATH = process.env.DSH_WORKSPACE_REGISTRY || path.join(DSH_ROOT, "storages", "workspace.json");
 const REGISTRY_BACKUP_ROOT = process.env.DSH_CONTEXT_EDITOR_REGISTRY_BACKUPS || path.join(DSH_ROOT, "context-editor-backups");
@@ -648,14 +647,23 @@ async function copySession(id) {
 }
 
 /**
- * Move one session's whole directory, with every format generation it holds,
- * into the editor trash. Recoverable by moving the directory back by hand.
+ * Remove one session's whole directory, with every format generation it holds.
+ * This is unrecoverable: nothing is copied to a trash folder and no `.bak-…`
+ * copy is made, because the session directory itself is what is being deleted.
+ * Saves (rewrites of an existing log) still make their own `.bak-…` copy.
  */
-async function moveToTrash(source) {
-  const target = path.join(TRASH_ROOT, `${Date.now()}-${crypto.randomUUID()}`);
-  await fsp.mkdir(TRASH_ROOT, { recursive: true });
-  await fsp.rename(path.dirname(source.path), target);
-  return target;
+async function removeSessionDirectory(source) {
+  const dir = path.dirname(source.path);
+  // Guard: the target must be exactly one level below SESSIONS_ROOT
+  // (<sessions>/<workspace>/<sessionId>), so a malformed path can never widen
+  // into a workspace directory or the sessions root itself.
+  const relative = path.relative(SESSIONS_ROOT, dir);
+  const depth = relative.split(path.sep).filter(Boolean).length;
+  if (!relative || relative.startsWith("..") || path.isAbsolute(relative) || depth !== 2) {
+    throw new Error(`Refusing to delete ${dir}: it is not a session directory under ${SESSIONS_ROOT}`);
+  }
+  await fsp.rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  return dir;
 }
 
 /** Forget the editor's local state — archive overrides and cached titles — for sessions that are gone. */
@@ -676,19 +684,50 @@ async function clearEditorState(ids) {
 
 async function deleteSession(id) {
   const source = await findSession(id);
-  const target = await moveToTrash(source);
+  const removedDir = await removeSessionDirectory(source);
   await clearEditorState([id]);
-  return { id, trashPath: target };
+  return { id, removedDir, permanent: true };
 }
 
 /**
- * The one-action cleanup: every session the archive state marks archived moves
- * to the editor trash, and every archive entry that no longer has a log — the
- * part of DSH's archive set this tool does not list — is dropped from DSH's own
- * workspace registry, together with the entries for the sessions just moved. A
- * session whose log cannot be moved is left untouched and keeps its registry
- * entry, so a locked or half-removed session is never forgotten by DSH either.
+ * The one-action cleanup: every session the archive state marks archived is
+ * deleted outright, and every archive entry that no longer has a log — the part
+ * of DSH's archive set this tool does not list — is dropped from DSH's own
+ * workspace registry, together with the entries for the sessions just deleted. A
+ * session whose directory cannot be removed is left untouched and keeps its
+ * registry entry, so a locked or half-removed session is never forgotten by DSH
+ * either. Nothing is copied to a trash folder first.
  */
+/**
+ * Count the registry backup files currently kept in REGISTRY_BACKUP_ROOT.
+ * Read-only; used to label the UI button and its confirmation.
+ */
+async function registryBackups() {
+  let entries = [];
+  try {
+    entries = await fsp.readdir(REGISTRY_BACKUP_ROOT, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === "ENOENT") return { count: 0, files: [], root: REGISTRY_BACKUP_ROOT };
+    throw error;
+  }
+  const files = entries.filter((entry) => entry.isFile() && /^workspace\..*\.json$/.test(entry.name)).map((entry) => entry.name).sort();
+  return { count: files.length, files, root: REGISTRY_BACKUP_ROOT };
+}
+
+/** Delete every registry backup, permanently, with no further copy. */
+async function deleteRegistryBackups() {
+  const dir = REGISTRY_BACKUP_ROOT;
+  // Guard: the target must be a direct child of DSH_ROOT (the default location)
+  // or at least a standalone absolute path — never the user's home, DSH_ROOT
+  // itself, or the sessions/registry files that live beside it.
+  const resolved = path.resolve(dir);
+  const forbidden = new Set([path.parse(resolved).root, os.homedir(), DSH_ROOT, path.dirname(WORKSPACE_REGISTRY_PATH)]);
+  if (forbidden.has(resolved)) throw new Error(`Refusing to delete ${resolved}: it is not a dedicated backup directory`);
+  const before = await registryBackups();
+  const result = await fsp.rm(resolved, { recursive: true, force: true, maxRetries: 3 });
+  return { deleted: before.count, files: before.files, root: resolved, permanent: true };
+}
+
 async function cleanupArchived() {
   const registryRaw = await fsp.readFile(WORKSPACE_REGISTRY_PATH, "utf8").catch(() => undefined);
   const registry = await readWorkspaceRegistry();
@@ -696,22 +735,21 @@ async function cleanupArchived() {
   const sessions = await sessionFiles();
   const onDisk = new Set(sessions.map((session) => session.id));
   const staleIds = registry.archivedSessionIds.filter((id) => !onDisk.has(id));
-  const trashed = [];
+  const removed = [];
   const failed = [];
   for (const session of sessions) {
     if (session.archived !== true) continue;
     try {
-      trashed.push({ id: session.id, title: session.title || "", trashPath: await moveToTrash(session) });
+      removed.push({ id: session.id, title: session.title || "", removedDir: await removeSessionDirectory(session) });
     } catch (error) {
       failed.push({ id: session.id, error: errorMessage(error) });
     }
   }
-  if (trashed.length > 0) await clearEditorState(trashed.map((session) => session.id));
-  const registryWrite = await purgeFromWorkspaceRegistry([...staleIds, ...trashed.map((session) => session.id)], registryRaw);
+  if (removed.length > 0) await clearEditorState(removed.map((session) => session.id));
+  const registryWrite = await purgeFromWorkspaceRegistry([...staleIds, ...removed.map((session) => session.id)], registryRaw);
   return {
-    trashed,
+    removed,
     failed,
-    trashRoot: TRASH_ROOT,
     staleIds,
     registry: registryWrite,
     note: "Restart Harness after this cleanup: while it runs, Harness holds the workspace registry in memory and can write the removed ids back."
@@ -742,7 +780,18 @@ async function serveStatic(req, res, pathname) {
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://${HOST}:${PORT}`);
-    if (url.pathname === "/api/config" && req.method === "GET") return json(res, 200, { dshRoot: DSH_ROOT, sessionsRoot: SESSIONS_ROOT, editorMetaPath: EDITOR_META_PATH, trashRoot: TRASH_ROOT, workspaceRegistryPath: WORKSPACE_REGISTRY_PATH, registryBackupRoot: REGISTRY_BACKUP_ROOT });
+    if (url.pathname === "/api/config" && req.method === "GET") return json(res, 200, { dshRoot: DSH_ROOT, sessionsRoot: SESSIONS_ROOT, editorMetaPath: EDITOR_META_PATH, workspaceRegistryPath: WORKSPACE_REGISTRY_PATH, registryBackupRoot: REGISTRY_BACKUP_ROOT, deletesPermanently: true });
+    if (url.pathname === "/api/registry-backups" && req.method === "GET") return json(res, 200, await registryBackups());
+    if (url.pathname === "/api/registry-backups" && req.method === "DELETE") {
+      let payload;
+      try {
+        payload = JSON.parse(await readBody(req) || "{}");
+      } catch {
+        throw new Error('Deleting backups needs a JSON body: {"confirm": true}');
+      }
+      if (payload?.confirm !== true) throw new Error('Deleting backups needs an explicit confirmation: {"confirm": true}');
+      return json(res, 200, await deleteRegistryBackups());
+    }
     if (url.pathname === "/api/sessions" && req.method === "GET") return json(res, 200, { sessions: await sessionFiles() });
     if (url.pathname === "/api/registry" && req.method === "GET") {
       const registry = await readWorkspaceRegistry();

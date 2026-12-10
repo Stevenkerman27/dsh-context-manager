@@ -1,4 +1,4 @@
-const state = { sessions: [], registry: null, config: null, selectedId: null, session: null, selectedEvent: null, dirty: false, showAll: false, archiveFilter: "all", expandParts: false };
+const state = { sessions: [], registry: null, config: null, backups: null, selectedId: null, session: null, selectedEvent: null, dirty: false, showAll: false, archiveFilter: "all", expandParts: false };
 const EXPAND_STORE = "dsh-context-editor-expand-parts";
 
 // The toggle is per session, and the last choice becomes the default for sessions
@@ -419,12 +419,45 @@ async function selectSession(id) {
 
 async function loadSessions() {
   try {
-    const [config, data, registry] = await Promise.all([api("/api/config"), api("/api/sessions"), api("/api/registry")]);
-    state.sessions = data.sessions; state.registry = registry; state.config = config;
-    $("root-label").textContent = config.sessionsRoot; renderSessions();
+    const [config, data, registry, backups] = await Promise.all([api("/api/config"), api("/api/sessions"), api("/api/registry"), api("/api/registry-backups")]);
+    state.sessions = data.sessions; state.registry = registry; state.config = config; state.backups = backups;
+    $("root-label").textContent = config.sessionsRoot; renderSessions(); updateBackupButton();
     if (!state.selectedId && state.sessions[0]) await selectSession(state.sessions[0].id);
     else if (state.selectedId) renderSessions();
   } catch (error) { showToast(error.message, true); }
+}
+
+function updateBackupButton() {
+  const button = $("delete-backups");
+  if (!button) return;
+  const count = state.backups?.count || 0;
+  button.hidden = count === 0;
+  button.textContent = `Delete ${count} registry backup${count === 1 ? "" : "s"}`;
+}
+
+async function deleteBackups() {
+  const count = state.backups?.count || 0;
+  const root = state.backups?.root || state.config?.registryBackupRoot || "the backups directory";
+  if (!window.confirm([
+    `Permanently delete ${count} registry backup${count === 1 ? "" : "s"}?`,
+    "",
+    `· ${root}`,
+    "",
+    "These are the byte-for-byte copies of DSH's workspace.json kept before each registry rewrite.",
+    "Deleting them is permanent: there will be no copy to restore workspace.json from if a future cleanup goes wrong.",
+    "",
+    "Session logs are not touched, and the current workspace.json is left as-is.",
+    "",
+    "Continue?"
+  ].join("\n"))) return;
+  const button = $("delete-backups");
+  button.disabled = true;
+  try {
+    const result = await api("/api/registry-backups", { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ confirm: true }) });
+    showToast(`${result.deleted} registry backup(s) deleted permanently`);
+    await loadSessions();
+  } catch (error) { showToast(error.message, true); }
+  finally { button.disabled = false; }
 }
 
 async function saveSession() {
@@ -472,11 +505,11 @@ async function copyCurrentSession() {
 
 async function deleteCurrentSession() {
   if (!state.session) return;
-  if (!window.confirm("Move this session to the editor trash? It will disappear from Harness sessions but can be restored manually.")) return;
+  if (!window.confirm("Permanently delete this session?\n\nIts whole directory — every log generation it holds — is removed from disk. There is no trash folder and no backup, so this cannot be undone.")) return;
   try {
     const result = await api(`/api/sessions/${encodeURIComponent(state.selectedId)}`, { method: "DELETE" });
     state.selectedId = null; state.session = null; state.selectedEvent = null; markDirty(false);
-    $("editor").classList.add("hidden"); $("empty-state").classList.remove("hidden"); await loadSessions(); showToast(`Session moved to trash: ${result.trashPath}`);
+    $("editor").classList.add("hidden"); $("empty-state").classList.remove("hidden"); await loadSessions(); showToast(`Session deleted permanently: ${result.removedDir}`);
   } catch (error) { showToast(error.message, true); }
 }
 
@@ -486,13 +519,15 @@ async function cleanupArchivedAndMissing() {
   if (state.dirty && !window.confirm("The open session has unsaved edits. Run the cleanup anyway?")) return;
   const config = state.config || {};
   const lines = [
-    `Delete ${plan.archived + plan.stale} entr${plan.archived + plan.stale === 1 ? "y" : "ies"}?`,
+    `Permanently delete ${plan.archived + plan.stale} entr${plan.archived + plan.stale === 1 ? "y" : "ies"}?`,
     "",
-    `· ${plan.archived} archived session(s) -> moved to the editor trash`,
-    `  ${config.trashRoot || "editor trash directory"}`,
+    `· ${plan.archived} archived session(s) -> deleted from disk, whole directory`,
+    `  ${config.sessionsRoot || "DSH sessions folder"}`,
     `· ${plan.stale} archive record(s) whose log is gone -> removed from DSH's workspace registry`,
     `  ${config.workspaceRegistryPath || "DSH workspace registry"}`,
-    "  (that file is backed up byte-for-byte first)",
+    "  (that file is still backed up byte-for-byte first)",
+    "",
+    "There is no trash folder and no backup for the deleted sessions: this cannot be undone.",
     "",
     "Restart Harness afterwards: while it runs it holds this registry in memory and can write the removed ids back.",
     "",
@@ -510,8 +545,8 @@ async function cleanupArchivedAndMissing() {
     const details = [];
     if (result.registry.attempted) details.push(`${result.registry.removed.archived} archive / ${result.registry.removed.listed} workspace entries removed`);
     if (result.registry.backup) details.push(`backup ${result.registry.backup}`);
-    if (result.failed.length) details.push(`${result.failed.length} could not be moved and were left alone`);
-    showToast(`${result.trashed.length} session(s) to trash · ${result.staleIds.length} log-missing record(s) purged${details.length ? ` · ${details.join(" · ")}` : ""}`);
+    if (result.failed.length) details.push(`${result.failed.length} could not be deleted and were left alone`);
+    showToast(`${result.removed.length} session(s) deleted permanently · ${result.staleIds.length} log-missing record(s) purged${details.length ? ` · ${details.join(" · ")}` : ""}`);
   } catch (error) {
     showToast(error.message, true);
   } finally {
@@ -527,6 +562,7 @@ $("reset-archive").addEventListener("click", resetArchiveOverride);
 $("copy").addEventListener("click", copyCurrentSession);
 $("delete").addEventListener("click", deleteCurrentSession);
 $("cleanup-archived").addEventListener("click", cleanupArchivedAndMissing);
+$("delete-backups").addEventListener("click", deleteBackups);
 $("apply-json").addEventListener("click", applyJson);
 $("show-all").addEventListener("change", (event) => { state.showAll = event.target.checked; renderEvents(); });
 $("expand-parts").addEventListener("change", (event) => {
